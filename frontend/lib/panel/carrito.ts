@@ -5,6 +5,7 @@ export type EstadoCarrito =
   | "nueva"
   | "contactado"
   | "pago_en_verificacion"
+  | "reservada"
   | "pendiente_stock"
   | "cerrada"
   | "cancelada";
@@ -15,6 +16,7 @@ export const ETIQUETA_ESTADO: Record<EstadoCarrito, string> = {
   nueva: "Nueva",
   contactado: "Contactado",
   pago_en_verificacion: "Pago en verificación",
+  reservada: "Reservada (con abonos)",
   pendiente_stock: "Pendiente por stock",
   cerrada: "Cerrada",
   cancelada: "Cancelada",
@@ -24,6 +26,7 @@ export const TONO_ESTADO: Record<EstadoCarrito, "neutro" | "exito" | "alerta" | 
   nueva: "dorado",
   contactado: "neutro",
   pago_en_verificacion: "dorado",
+  reservada: "dorado",
   pendiente_stock: "alerta",
   cerrada: "exito",
   cancelada: "neutro",
@@ -45,19 +48,34 @@ export const ESTADOS_ABIERTOS: EstadoCarrito[] = [
   "nueva",
   "contactado",
   "pago_en_verificacion",
+  "reservada",
   "pendiente_stock",
 ];
+
+export const METODOS_DIVISAS: MetodoPago[] = ["efectivo_divisas", "zelle", "binance"];
+export const METODOS_BOLIVARES: MetodoPago[] = ["efectivo", "pago_movil", "transferencia"];
 
 export interface ItemSolicitud {
   id: string;
   cantidad: number;
   precioUnitario: number | null;
+  precioDivisasUnitario?: number | null;
   material?: { id: string; nombre: string } | null;
   variante?: (Omit<VarianteMaterial, "precioVenta"> & {
     precioVenta: number;
     material?: { id: string; nombre: string };
   }) | null;
   combo?: { id: string; nombre: string; precioCombo: number } | null;
+}
+
+/** Servicio (mano de obra) del pedido: se cobra pero no mueve inventario. */
+export interface ServicioPedido {
+  id?: string;
+  servicioId?: string | null;
+  descripcion: string;
+  unidad: string;
+  cantidad: number;
+  precioUnitario: number;
 }
 
 export interface Faltante {
@@ -68,6 +86,32 @@ export interface Faltante {
   faltan: number;
 }
 
+export interface PagoPedido {
+  id: string;
+  metodo: MetodoPago;
+  /** Dinero recibido (USD). */
+  monto: number;
+  /** Deuda en dólares BCV que cubre. */
+  abona: number;
+  tasaBcv: number | null;
+  montoBs: number | null;
+  referencia?: string | null;
+  createdAt: string;
+}
+
+export interface ResumenCobro {
+  bcv: number;
+  divisas: number;
+  factor: number;
+  productosBcv: number;
+  serviciosBcv: number;
+  recibido: number;
+  abonado: number;
+  saldo: number;
+  saldoDivisas: number;
+  pagadoCompleto: boolean;
+}
+
 export interface Solicitud {
   id: string;
   numero?: number;
@@ -75,6 +119,7 @@ export interface Solicitud {
   clienteTelefono: string;
   clienteEmail?: string | null;
   items: ItemSolicitud[];
+  servicios: ServicioPedido[];
   estado: EstadoCarrito;
   canalEnvio: string;
   notas?: string | null;
@@ -83,6 +128,12 @@ export interface Solicitud {
   metodoPago?: MetodoPago | null;
   referenciaPago?: string | null;
   montoCobrado: number | null;
+  /** De lo cobrado, la parte que corresponde a servicios (mano de obra). */
+  montoServicios: number | null;
+  /** Lo pagado a trabajadores por la mano de obra de este pedido (null = sin registrar). */
+  costoServicios: number | null;
+  /** Si el descuento por divisas se aplicó también a los servicios (null = sin descuento). */
+  descuentoIncluyeServicios: boolean | null;
   descuentoPct: number | null;
   descuentoMonto: number | null;
   tasaBcv: number | null;
@@ -92,6 +143,9 @@ export interface Solicitud {
   faltantes?: Faltante[] | null;
   cerradaAt?: string | null;
   createdAt: string;
+  pagos: PagoPedido[];
+  reservaVenceAt?: string | null;
+  resumenCobro: ResumenCobro;
 }
 
 export interface Evento {
@@ -111,14 +165,21 @@ function normalizar(s: Solicitud): Solicitud {
     ...s,
     totalFinal: num(s.totalFinal),
     montoCobrado: num(s.montoCobrado),
+    montoServicios: num(s.montoServicios),
+    costoServicios: num(s.costoServicios),
+    descuentoIncluyeServicios: s.descuentoIncluyeServicios ?? null,
+    servicios: (s.servicios ?? [])
+      .map((v) => ({ ...v, cantidad: Number(v.cantidad), precioUnitario: Number(v.precioUnitario) })),
     descuentoPct: num(s.descuentoPct),
     descuentoMonto: num(s.descuentoMonto),
     tasaBcv: num(s.tasaBcv),
     montoCobradoBs: num(s.montoCobradoBs),
     montoReembolsado: num(s.montoReembolsado),
+    pagos: (s.pagos ?? []).map((p) => ({ ...p, monto: Number(p.monto), abona: Number(p.abona), tasaBcv: num(p.tasaBcv), montoBs: num(p.montoBs) })),
     items: (s.items ?? []).map((i) => ({
       ...i,
       precioUnitario: num(i.precioUnitario),
+      precioDivisasUnitario: num(i.precioDivisasUnitario),
       variante: i.variante
         ? { ...i.variante, stock: Number(i.variante.stock), precioVenta: Number(i.variante.precioVenta) }
         : i.variante,
@@ -150,12 +211,22 @@ export interface ItemEdicion {
   precioUnitario?: number;
 }
 
+export interface ServicioEdicion {
+  servicioId?: string;
+  descripcion: string;
+  unidad: string;
+  cantidad: number;
+  precioUnitario: number;
+}
+
 export async function guardarItems(
   id: string,
   items: ItemEdicion[],
   totalFinal?: number | null,
+  servicios?: ServicioEdicion[],
 ): Promise<Solicitud> {
-  const body: { items: ItemEdicion[]; totalFinal?: number | null } = { items };
+  const body: { items: ItemEdicion[]; totalFinal?: number | null; servicios?: ServicioEdicion[] } = { items };
+  if (servicios !== undefined) body.servicios = servicios;
   if (totalFinal !== undefined) body.totalFinal = totalFinal;
   return normalizar(await apiFetch<Solicitud>(`${BASE}/${id}/items`, { method: "PUT", body: JSON.stringify(body) }));
 }
@@ -176,17 +247,35 @@ export async function enviarDetalle(id: string): Promise<RespuestaEnvio> {
   return apiFetch<RespuestaEnvio>(`${BASE}/${id}/enviar-detalle`, { method: "POST" });
 }
 
-export async function cerrarVenta(
-  id: string,
-  datos: {
-    metodoPago: MetodoPago;
-    referenciaPago?: string;
-    montoCobrado?: number;
-    aplicarDescuento?: boolean;
-    tasaBcv?: number;
-  },
-): Promise<Solicitud> {
-  return normalizar(await apiFetch<Solicitud>(`${BASE}/${id}/cerrar`, { method: "POST", body: JSON.stringify(datos) }));
+/** Registra (o quita, con null) lo pagado a trabajadores por la mano de obra del pedido. */
+export async function registrarCostoServicios(id: string, costo: number | null): Promise<Solicitud> {
+  return normalizar(await apiFetch<Solicitud>(`${BASE}/${id}/costo-servicios`, { method: "PATCH", body: JSON.stringify({ costo }) }));
+}
+
+export interface DatosPago {
+  metodo: MetodoPago;
+  monto: number;
+  abona?: number;
+  referencia?: string;
+  tasaBcv?: number;
+}
+
+/** Registra un cobro (parcial o total). Al cubrir todo, la venta se cierra sola. */
+export async function registrarPago(id: string, pago: DatosPago): Promise<Solicitud> {
+  return normalizar(await apiFetch<Solicitud>(`${BASE}/${id}/pagos`, { method: "POST", body: JSON.stringify(pago) }));
+}
+
+export async function eliminarPago(id: string, pagoId: string): Promise<Solicitud> {
+  return normalizar(await apiFetch<Solicitud>(`${BASE}/${id}/pagos/${pagoId}`, { method: "DELETE" }));
+}
+
+export async function prorrogarReserva(id: string, dias: number): Promise<Solicitud> {
+  return normalizar(await apiFetch<Solicitud>(`${BASE}/${id}/reserva`, { method: "PATCH", body: JSON.stringify({ dias }) }));
+}
+
+/** Cierra con lo ya cobrado (reintento tras "pendiente por stock"). */
+export async function cerrarVenta(id: string): Promise<Solicitud> {
+  return normalizar(await apiFetch<Solicitud>(`${BASE}/${id}/cerrar`, { method: "POST", body: JSON.stringify({}) }));
 }
 
 export async function cancelarSolicitud(
@@ -227,7 +316,10 @@ export function totalDeItems(items: Array<{ cantidad: number; precioUnitario: nu
 }
 
 export function totalSolicitud(s: Solicitud): { total: number; parcial: boolean } {
-  const calc = totalDeItems(s.items);
+  const calc = totalDeItems([
+    ...s.items,
+    ...(s.servicios ?? []).map((v) => ({ cantidad: v.cantidad, precioUnitario: v.precioUnitario })),
+  ]);
   return s.totalFinal !== null ? { total: s.totalFinal, parcial: false } : calc;
 }
 
@@ -258,26 +350,9 @@ export const ETIQUETA_EVENTO: Record<string, string> = {
   cerrada: "Venta cerrada",
   cancelada: "Cancelada",
   anulada: "Venta anulada",
+  desde_presupuesto: "Creada desde un presupuesto",
+  costo_servicios: "Pago a trabajadores registrado",
+  pago: "Pago registrado",
+  pago_eliminado: "Pago eliminado",
+  reserva: "Reserva",
 };
-
-/** Misma cuenta que el backend (calcularCobro) para mostrar la vista previa antes de cerrar. */
-export function calcularCobroPreview(p: {
-  base: number;
-  metodo: MetodoPago;
-  /** Métodos con descuento según Configuración. */
-  metodosDescuento: MetodoPago[];
-  aplicarDescuento: boolean;
-  porcentaje: number;
-  montoManual: number | null;
-  tasa: number | null;
-}) {
-  const r2 = (n: number) => Math.round(n * 100) / 100;
-  let monto = r2(p.base);
-  let descuentoMonto: number | null = null;
-  if (p.montoManual !== null) monto = r2(p.montoManual);
-  else if (p.metodosDescuento.includes(p.metodo) && p.aplicarDescuento && p.porcentaje > 0) {
-    descuentoMonto = r2((p.base * p.porcentaje) / 100);
-    monto = r2(p.base - descuentoMonto);
-  }
-  return { monto, descuentoMonto, montoBs: p.tasa ? r2(monto * p.tasa) : null };
-}

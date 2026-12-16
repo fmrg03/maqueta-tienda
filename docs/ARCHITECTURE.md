@@ -217,11 +217,21 @@ Como control adicional descubierto en el camino: el DTO de registro público ace
 ### Documentación interactiva (Swagger/OpenAPI)
 Expuesta en `/api/docs` vía `@nestjs/swagger`, deshabilitada automáticamente cuando `NODE_ENV=production` (es documentación de desarrollo, no un endpoint pensado para estar público). Los controladores llevan `@ApiTags` por módulo y `@ApiBearerAuth` en los endpoints protegidos por JWT — incluyendo, a nivel de método (no de clase), los controladores mixtos que combinan endpoints públicos y protegidos (`carrito`, `asesorias`, `asesores`).
 
+### Roles y permisos configurables
+
+- Tabla `roles` (`clave`, `nombre`, `permisos text[]`, `sistema`). `usuarios.rol` es la clave del rol (varchar con FK). Roles base: `admin` (inmutable, todos los permisos), `ventas`, `asesor`, `almacen`, `contabilidad`, y `cliente` (sin panel). El admin puede crear roles propios y editar los permisos de cualquiera salvo `admin`.
+- Catálogo de permisos en `backend/src/modules/roles/permisos.ts` (`solicitudes.ver|gestionar`, `presupuestos.ver|gestionar|convertir|eliminar`, `servicios.*`, `asesorias.propias|todas`, `inventario.*`, `proveedores.*`, `reportes.ver`, `tasas.gestionar`, `configuracion.*`). `X.gestionar` incluye `X.ver`.
+- **Solo el admin** administra usuarios, roles y permisos: se valida por nombre de rol (`@Roles('admin')`), no es un permiso asignable.
+- Endpoints: `@Permisos(...)` (basta uno) y `RolesGuard`. Los permisos se leen en cada request (caché de 30 s, invalidada al editar el rol), así que un cambio aplica de inmediato y no hay que cerrar sesiones.
+- RLS: las políticas usan `app_permiso('x')` (función SQL; `admin` siempre pasa), alimentada por `app.permisos`, que el `RlsInterceptor` fija junto a `app.rol`. Las asesorías mantienen la regla "solo las propias" (`asesorias.propias`) o todas (`asesorias.todas`).
+- Panel: `GET /auth/yo` devuelve los permisos vigentes; el menú y los botones se ocultan según ellos (el servidor vuelve a validar). Pantalla "Roles y permisos" solo para el admin.
+- Migración `1789400000000-RolesPermisos` (irreversible: convierte el enum en varchar y reescribe políticas).
+
 ### Cuenta admin fundacional (`protegido`), en vez de un rol jerárquico nuevo
 Se evaluó agregar un rol `master`/`root` por encima de `admin` (que pudiera eliminar admins, mientras que un admin no puede eliminar a otro admin ni al master). Se descartó por ahora: la empresa va a operar con un solo admin al inicio (aunque puede haber varios admins a futuro, todos con el mismo nivel de poder entre sí) — un rol jerárquico nuevo hubiera significado tocar el enum `RolUsuario`, los guards, y las políticas de RLS en varios lugares sin que hubiera, todavía, alguien de quien proteger esa cuenta.
 
 En su lugar, se agregó un campo `protegido: boolean` (default `false`) a `Usuario`. Logra el mismo objetivo práctico sin la complejidad de un rol nuevo:
-- Solo la cuenta creada por el script `npm run seed:admin` (`backend/src/scripts/seed-admin.ts`) tiene `protegido = true` — no es alcanzable desde ningún endpoint de la API.
+- Solo la cuenta creada por el script `pnpm seed:admin` (`backend/src/scripts/seed-admin.ts`) tiene `protegido = true` — no es alcanzable desde ningún endpoint de la API.
 - `UsuariosService.desactivar` y `UsuariosService.update` (al intentar cambiarle el rol) rechazan la operación con `403 Forbidden` sobre una cuenta protegida, **sin importar qué rol tenga quien lo pide** — ni siquiera otro admin puede tocarla.
 - El script de seed debe correr con las credenciales privilegiadas de las migraciones (no con `app_backend`): insertar un usuario con `rol='admin'` choca con las mismas políticas de RLS ya descritas — no existe todavía una sesión admin activa que lo autorice, y a propósito no se agregó una excepción tipo `service_auth` para este caso, porque crear el admin fundacional es una operación administrativa deliberadamente fuera de la app en ejecución.
 - Probado de punta a punta: seed exitoso, segundo intento de seed rechazado (ya existe una cuenta protegida), login, y un `DELETE` sobre la propia cuenta protegida devolviendo `403` con el formato de error estándar.
@@ -230,8 +240,8 @@ Si en el futuro la empresa necesita jerarquía real entre varios admins (algunos
 
 ### Health check, CI, y seeds de desarrollo
 - `GET /health` (sin auth, para balanceadores/orquestadores) chequea la conexión real a la base de datos vía `@nestjs/terminus`.
-- CI en GitHub Actions (`.github/workflows/backend-ci.yml`): `tsc --noEmit` + `npm test` en cada push/PR contra `main`.
-- `npm run seed:data`: categorías, un proveedor, un material con variante, un asesor con una franja de disponibilidad — idempotente (no duplica si ya existe), pensado solo para desarrollo local. Igual que `seed:admin`, necesita credenciales privilegiadas (no `app_backend`) por la misma razón de RLS.
+- CI en GitHub Actions (`.github/workflows/backend-ci.yml`): `tsc --noEmit` + `pnpm test` en cada push/PR contra `main`.
+- `pnpm seed:data`: categorías, un proveedor, un material con variante, un asesor con una franja de disponibilidad — idempotente (no duplica si ya existe), pensado solo para desarrollo local. Igual que `seed:admin`, necesita credenciales privilegiadas (no `app_backend`) por la misma razón de RLS.
 
 ### Dos bugs más, encontrados en una corrida de arranque limpio de punta a punta (DB vacía → migraciones → seeds → app corriendo → requests reales)
 Aparecieron recién al simular el flujo completo que alguien seguiría clonando el repo por primera vez — ninguno se detectó con tests unitarios ni con SQL manual, porque ambos dependen de la app real ejecutando el camino completo:
@@ -297,7 +307,7 @@ Señalado por el dueño del negocio al revisar el catálogo en Swagger: dos pres
 1. **`synchronize: true` en desarrollo es incompatible con RLS.** La app corre como `app_backend` (rol restringido a propósito para que RLS aplique), que no es dueño de las tablas — TypeORM no tiene permisos para auto-alterar el esquema con esa conexión. Encontrado en vivo: la app fallaba al arrancar con `must be owner of table material_proveedor` al intentar sincronizar el esquema tras el cambio de entidades. Se desactivó `synchronize` completamente (antes solo se desactivaba en producción) — de ahora en más, migraciones son el único camino, incluso en desarrollo.
 2. **Swagger no mostraba el body de los endpoints** (ej. login sin schema visible) porque nunca se configuró el plugin de `@nestjs/swagger` en `nest-cli.json`, que es el que infiere automáticamente la forma de los DTOs a partir de los tipos de TypeScript. Agregado (`"plugins": ["@nestjs/swagger"]`) y confirmado en vivo que `LoginDto` ahora se ve completo en el schema de Swagger, con sus validaciones (`minLength`).
 
-Se aprovechó también para agregar los scripts `start`, `start:dev`, `build` y `@nestjs/cli` a `package.json` — el `README.md` los mencionaba desde el principio, pero nunca habían sido agregados (encontrado porque el usuario intentó levantar el proyecto siguiendo la guía y `npm run start:dev` no existía).
+Se aprovechó también para agregar los scripts `start`, `start:dev`, `build` y `@nestjs/cli` a `package.json` — el `README.md` los mencionaba desde el principio, pero nunca habían sido agregados (encontrado porque el usuario intentó levantar el proyecto siguiendo la guía y `pnpm start:dev` no existía).
 
 ### Rotación de refresh tokens + logout real
 El punto que quedó anotado desde el pentest ("el refresh token se puede reusar indefinidamente hasta expirar, sin revocación") se resolvió con el patrón estándar de la industria: **rotación de un solo uso + detección de reuso**, respaldado en Redis (`backend/src/common/redis/`).
@@ -389,7 +399,7 @@ El carrito del cliente es una *consulta*; la venta se concreta por fuera (WhatsA
 
 ## Imágenes de muestra en el seed
 
-`npm run seed:data` copia las ilustraciones de `backend/seed-assets/imagenes/<SKU>.svg` a `UPLOADS_DIR` y asigna `imagenUrl` (`/uploads/muestra-<SKU>.svg`) a los materiales que aún no tienen imagen. Son ilustraciones, no fotos reales (se regeneran con `node seed-assets/generar-imagenes.js`). Para el catálogo real, la empresa sube sus fotos desde el panel.
+`pnpm seed:data` copia las ilustraciones de `backend/seed-assets/imagenes/<SKU>.svg` a `UPLOADS_DIR` y asigna `imagenUrl` (`/uploads/muestra-<SKU>.svg`) a los materiales que aún no tienen imagen. Son ilustraciones, no fotos reales (se regeneran con `node seed-assets/generar-imagenes.js`). Para el catálogo real, la empresa sube sus fotos desde el panel.
 
 ## Panel: Proveedores
 
@@ -435,7 +445,39 @@ El asesor gestiona su propia disponibilidad desde `/panel/mis-horarios`. `GET /a
 - Catálogo: búsqueda (`buscar`), chips de categoría (`categoria`) y orden (`orden`) en la URL; detalle con relacionados y barra fija "Agregar a mi consulta" en móvil.
 - API pública: `GET /catalogo/materiales` limita `pagina` (≥1) y `porPagina` (1–100).
 
-## Método de pago Binance y descuento global por método
+## Método de pago Binance y descuento global por método (histórico)
+
+> Reemplazado por «Pagos, abonos y reserva»: el descuento global ya no existe; las ventas cerradas antiguas conservan sus columnas `descuento*`.
 - `MetodoPago.BINANCE` (migración `1788800000000-MetodoPagoBinance`).
 - El descuento global ya no está atado a "divisas": Configuración guarda el % (`descuento_divisas_pct`) y la lista de métodos que lo reciben (`descuento_metodos`, en `configuracion`). Sin elección del admin valen `efectivo_divisas` y `zelle` (comportamiento anterior); lista vacía = no aplica a ninguno.
 - `PUT /configuracion/descuento-divisas` acepta `{ porcentaje, metodos? }`; `GET /configuracion/publica` devuelve `descuentoDivisasPct` y `descuentoMetodos`. Al cerrar una venta, `CarritoService` consulta la lista vigente; el aviso público y el diálogo de cierre usan la misma lista.
+
+## Panel: Presupuestos y Servicios
+
+Módulo solo del panel (admin, ventas y asesores) para armar cotizaciones a medida con productos/combos del catálogo y servicios (demolición, pegado de cerámica, montaje de porcelanato…).
+
+- **Datos:** `presupuestos`, `presupuesto_items` y `servicios` (migración `1788900000000-Presupuestos`). Cada línea guarda una copia de descripción, unidad y precio: si el catálogo cambia, el presupuesto no. Los totales nunca se guardan; se calculan desde las líneas (`presupuesto-calculos.ts`, mismo cálculo en el frontend). Descuento en % sobre el subtotal. Productos y combos con cantidad entera, servicios con decimales.
+- **Estados:** borrador → enviado → aprobado / rechazado → convertido (solo lectura). El nombre de quien lo creó se copia al crear (`creadoPorNombre`) porque la RLS de `usuarios` no deja leer a otros.
+- **RLS:** personal autenticado lee/escribe presupuestos; el PDF público por enlace solo lee los que no son borrador, con `app.rol = service_auth`. Servicios: lectura para el personal, escritura solo admin.
+- **Salidas:** PDF con pdfkit (`presupuesto-pdf.ts`; logo opcional en `backend/assets/logo.png`), enlace público al PDF por token no adivinable (`GET /presupuestos/publico/:token/pdf`), mensaje de WhatsApp con ese enlace, y vista de impresión en `/panel/presupuestos/[id]/imprimir`.
+- **Convertir en solicitud:** solo admin y ventas, con el presupuesto aprobado, teléfono del cliente y al menos una línea. Crea una solicitud de carrito en `contactado` con los productos y combos (`items_solicitud_carrito`) y los servicios (`servicios_solicitud`), al precio del presupuesto; si había descuento, `totalFinal` es el total del presupuesto. Deja el evento `desde_presupuesto`. Los asesores no convierten ni eliminan.
+- **Servicios (mano de obra) en la solicitud:** no mueven inventario. Al cerrar la venta, lo cobrado se reparte entre productos y servicios (`repartirCobro`): los productos siguen saliendo por movimientos de inventario con su precio prorrateado y la parte de servicios se congela en `solicitudes_carrito.montoServicios`. El descuento por divisas puede incluir o no a los servicios (`aplicarDescuentoServicios` al cerrar, por defecto sí; si no, la mano de obra se cobra completa y se guarda `descuentoIncluyeServicios = false`). Un pedido solo de servicios se cierra sin movimientos. El editor del pedido edita los servicios (`PUT /carrito/solicitudes/:id/items`, campo `servicios`; si no viene se conservan).
+- **Pago a trabajadores:** `PATCH /carrito/solicitudes/:id/costo-servicios` (admin/ventas) guarda `costoServicios`, antes o después de cerrar (queda en el historial). Los servicios no entran en la ganancia de productos.
+- **Reportes:** «Ventas y ganancia» cuenta solo productos. La pestaña «Servicios» (`GET /reportes/servicios`, también en el Excel) muestra por pedido lo cobrado, lo pagado a trabajadores y el resultado; el resultado total solo suma pedidos con costo registrado y avisa cuántos faltan. Una venta anulada (estado `cancelada`) deja de contar en ambos. Migraciones `1789000000000-ServiciosEnSolicitud` y `1789100000000-CostoServicios`.
+- **Variables:** `API_PUBLIC_URL` (base del enlace al PDF) y `EMPRESA_TELEFONO`.
+
+## Gestor de paquetes: pnpm
+- Backend y frontend usan **pnpm** (`pnpm-lock.yaml` en cada carpeta; la versión queda fijada en `packageManager`). En un equipo nuevo: `corepack enable` y luego `pnpm install`.
+- Comandos: `pnpm start:dev`, `pnpm test`, `pnpm migration:run`, `pnpm migration:generate src/migrations/Nombre` (sin `--`). Los scripts de migración llaman directo a la CLI de TypeORM porque pnpm reenvía el `--` literalmente.
+- Los scripts de instalación solo se ejecutan para dependencias autorizadas (`pnpm.onlyBuiltDependencies`: `bcrypt` en el backend, `unrs-resolver` en el frontend).
+- pnpm exigió declarar `express` (dependencia directa) y `@types/express`, que antes funcionaban solo porque npm los dejaba a la vista.
+- No mezclar con npm: no se versionan `package-lock.json`.
+
+## Pagos, abonos y reserva (migraciones 1789200000000 y 1789300000000)
+
+- **Precio en divisas** (`precioDivisas` en variante y combo, nullable): solo interno, nunca sale en el catálogo público (`CatalogoService` lo quita, y la respuesta pública del pedido también). Al armar un pedido/presupuesto se congela `precioDivisasUnitario` por línea (solo si se vende al precio de lista). `totalesPedido` calcula total BCV y total en divisas (los servicios valen igual); `factor = divisas/bcv`.
+- **Pagos** (`pagos_solicitud`): cada cobro tiene `metodo`, `monto` (dinero recibido, USD) y `abona` (deuda en USD BCV que cubre; en divisas por defecto `monto/factor`). Bolívares: `tasaBcv` + `montoBs`. `POST/DELETE /carrito/solicitudes/:id/pagos`.
+- **Reserva**: el primer abono pasa el pedido a `reservada`; el stock físico no se descuenta, pero otras ventas lo ven apartado (`GET /carrito/reservas`). Si no alcanza, `pendiente_stock`. `reservaVenceAt` (config `reserva_dias`, default 7) es solo aviso; `PATCH …/reserva` la prorroga. Cancelar libera la reserva.
+- **Cierre automático**: al cubrir el total (±0.01) se descuenta el stock y se registra el ingreso (`montoCobrado` = dinero recibido). `POST …/cerrar` registra pagos opcionales y reintenta el cierre.
+- **Reporte «Detalle de ventas»** (`GET /reportes/detalle-ventas`, Excel `exportar/detalle`): productos vendidos, ingreso por método de pago y desglose por venta.
+- **Carga masiva** (`/inventario/importacion`: plantilla, `excel`, `validar`, importación todo-o-nada) y proveedor al crear una presentación.

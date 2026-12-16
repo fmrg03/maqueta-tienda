@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -16,12 +17,11 @@ import { Throttle } from '@nestjs/throttler';
 import { CarritoService } from './carrito.service';
 import { CreateSolicitudCarritoDto } from './dto/create-solicitud-carrito.dto';
 import { EditarItemsCarritoDto } from './dto/editar-items-carrito.dto';
-import { CancelarCarritoDto, CerrarCarritoDto } from './dto/cerrar-carrito.dto';
+import { CancelarCarritoDto, CerrarCarritoDto, CostoServiciosDto, PagoDto, ReservaDto } from './dto/cerrar-carrito.dto';
 import { ActualizarEstadoCarritoDto } from './dto/actualizar-estado-carrito.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { Roles } from '../../common/decorators/roles.decorator';
-import { RolUsuario } from '../usuarios/entities/usuario.entity';
+import { Permisos } from '../../common/decorators/permisos.decorator';
 import { PhoneRateLimitGuard } from '../../common/rate-limit/phone-rate-limit.guard';
 import { CaptchaGuard } from '../../common/captcha/captcha.guard';
 
@@ -43,7 +43,7 @@ export class CarritoController {
   @Get('solicitudes')
   @ApiBearerAuth('access-token')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENTAS)
+  @Permisos('solicitudes.ver')
   findAll(@Query('estado') estado?: string) {
     return this.carritoService.findAll(estado);
   }
@@ -51,7 +51,7 @@ export class CarritoController {
   @Get('solicitudes/:id')
   @ApiBearerAuth('access-token')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENTAS)
+  @Permisos('solicitudes.ver')
   findOne(@Param('id', ParseUUIDPipe) id: string) {
     return this.carritoService.findOne(id);
   }
@@ -59,7 +59,7 @@ export class CarritoController {
   @Patch('solicitudes/:id')
   @ApiBearerAuth('access-token')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENTAS)
+  @Permisos('solicitudes.gestionar')
   actualizarEstado(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ActualizarEstadoCarritoDto,
@@ -71,7 +71,7 @@ export class CarritoController {
   @Get('solicitudes/:id/historial')
   @ApiBearerAuth('access-token')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENTAS)
+  @Permisos('solicitudes.ver')
   historial(@Param('id', ParseUUIDPipe) id: string) {
     return this.carritoService.historial(id);
   }
@@ -79,7 +79,7 @@ export class CarritoController {
   @Put('solicitudes/:id/items')
   @ApiBearerAuth('access-token')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENTAS)
+  @Permisos('solicitudes.gestionar')
   editarItems(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: EditarItemsCarritoDto,
@@ -91,7 +91,7 @@ export class CarritoController {
   @Post('solicitudes/:id/enviar-detalle')
   @ApiBearerAuth('access-token')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENTAS)
+  @Permisos('solicitudes.gestionar')
   enviarDetalle(@Param('id', ParseUUIDPipe) id: string, @Req() request: any) {
     return this.carritoService.enviarDetalle(id, request.user?.id);
   }
@@ -99,7 +99,7 @@ export class CarritoController {
   @Post('solicitudes/:id/cerrar')
   @ApiBearerAuth('access-token')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENTAS)
+  @Permisos('solicitudes.gestionar')
   cerrar(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CerrarCarritoDto,
@@ -108,10 +108,67 @@ export class CarritoController {
     return this.carritoService.cerrar(id, dto, request.user?.id);
   }
 
+  @Post('solicitudes/:id/pagos')
+  @ApiBearerAuth('access-token')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Permisos('solicitudes.gestionar')
+  registrarPago(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: PagoDto,
+    @Req() request: any,
+  ) {
+    return this.carritoService.registrarPago(id, dto, request.user?.id);
+  }
+
+  @Delete('solicitudes/:id/pagos/:pagoId')
+  @ApiBearerAuth('access-token')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Permisos('solicitudes.gestionar')
+  eliminarPago(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('pagoId', ParseUUIDPipe) pagoId: string,
+    @Req() request: any,
+  ) {
+    return this.carritoService.eliminarPago(id, pagoId, request.user?.id);
+  }
+
+  @Patch('solicitudes/:id/reserva')
+  @ApiBearerAuth('access-token')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Permisos('solicitudes.gestionar')
+  reserva(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ReservaDto,
+    @Req() request: any,
+  ) {
+    return this.carritoService.prorrogarReserva(id, dto.dias, request.user?.id);
+  }
+
+  // Unidades apartadas por reservas activas, por presentación.
+  @Get('reservas')
+  @ApiBearerAuth('access-token')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Permisos('solicitudes.ver')
+  reservas() {
+    return this.carritoService.reservas();
+  }
+
+  @Patch('solicitudes/:id/costo-servicios')
+  @ApiBearerAuth('access-token')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Permisos('solicitudes.gestionar')
+  costoServicios(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CostoServiciosDto,
+    @Req() request: any,
+  ) {
+    return this.carritoService.registrarCostoServicios(id, dto.costo ?? null, request.user?.id);
+  }
+
   @Post('solicitudes/:id/cancelar')
   @ApiBearerAuth('access-token')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENTAS)
+  @Permisos('solicitudes.gestionar')
   cancelar(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CancelarCarritoDto,

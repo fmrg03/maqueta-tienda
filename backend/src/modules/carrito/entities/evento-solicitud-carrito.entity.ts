@@ -7,9 +7,14 @@ export type TipoEventoCarrito =
   | 'items_editados'
   | 'detalle_enviado'
   | 'pendiente_stock'
+  | 'pago'
+  | 'pago_eliminado'
+  | 'reserva'
   | 'cerrada'
+  | 'costo_servicios'
   | 'cancelada'
-  | 'anulada';
+  | 'anulada'
+  | 'desde_presupuesto';
 
 /** Historial de la solicitud: quién hizo qué y cuándo (auditoría de dinero). */
 @Entity('eventos_solicitud_carrito')

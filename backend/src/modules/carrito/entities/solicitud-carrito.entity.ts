@@ -14,6 +14,8 @@ export enum EstadoSolicitudCarrito {
   NUEVA = 'nueva',
   CONTACTADO = 'contactado',
   PAGO_EN_VERIFICACION = 'pago_en_verificacion',
+  // Hay abonos: el stock está apartado (no descontado) hasta cobrar todo.
+  RESERVADA = 'reservada',
   // Pago recibido pero falta mercancía: no se descontó nada del inventario.
   PENDIENTE_STOCK = 'pendiente_stock',
   CERRADA = 'cerrada',
@@ -24,6 +26,7 @@ export const ESTADOS_EDITABLES = [
   EstadoSolicitudCarrito.NUEVA,
   EstadoSolicitudCarrito.CONTACTADO,
   EstadoSolicitudCarrito.PAGO_EN_VERIFICACION,
+  EstadoSolicitudCarrito.RESERVADA,
   EstadoSolicitudCarrito.PENDIENTE_STOCK,
 ];
 
@@ -38,17 +41,22 @@ export enum MetodoPago {
   OTRO = 'otro',
 }
 
-/**
- * Métodos que dan derecho al descuento global mientras el admin no elija otros
- * en Configuración (comportamiento original: efectivo en divisas y Zelle).
- */
-export const METODOS_DESCUENTO_POR_DEFECTO: MetodoPago[] = [MetodoPago.EFECTIVO_DIVISAS, MetodoPago.ZELLE];
+/** Métodos que se pagan en divisas: aplican el precio en divisas del producto. */
+export const METODOS_DIVISAS: MetodoPago[] = [MetodoPago.EFECTIVO_DIVISAS, MetodoPago.ZELLE, MetodoPago.BINANCE];
+
+/** Métodos que se reciben en bolívares: llevan tasa BCV y monto en Bs. */
+export const METODOS_BOLIVARES: MetodoPago[] = [MetodoPago.EFECTIVO, MetodoPago.PAGO_MOVIL, MetodoPago.TRANSFERENCIA];
 
 export enum CanalEnvio {
   WHATSAPP = 'whatsapp',
   EMAIL = 'email',
   FORMULARIO = 'formulario',
 }
+
+const decimal = {
+  to: (v: number) => v,
+  from: (v: string | null) => (v === null || v === undefined ? v : Number(v)),
+};
 
 @Entity('solicitudes_carrito')
 export class SolicitudCarrito {
@@ -72,6 +80,20 @@ export class SolicitudCarrito {
     cascade: true,
   })
   items: ItemSolicitudCarrito[];
+
+  // Servicios (mano de obra): se cobran con el pedido pero no mueven inventario.
+  @OneToMany(() => ServicioSolicitud, (servicio) => servicio.solicitud, {
+    cascade: true,
+  })
+  servicios: ServicioSolicitud[];
+
+  // Cobros recibidos (combinados y/o por abonos).
+  @OneToMany(() => PagoSolicitud, (pago) => pago.solicitud)
+  pagos: PagoSolicitud[];
+
+  // Fecha en que vence la reserva (aviso; no libera el stock sola).
+  @Column({ type: 'timestamptz', nullable: true })
+  reservaVenceAt?: Date | null;
 
   @Column({
     type: 'enum',
@@ -108,6 +130,18 @@ export class SolicitudCarrito {
   // % y monto de descuento por divisas aplicados (congelados al cerrar).
   @Column({ type: 'decimal', precision: 5, scale: 2, nullable: true })
   descuentoPct?: number | null;
+
+  // Parte de lo cobrado que corresponde a servicios (mano de obra), congelada al cerrar.
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true, transformer: decimal })
+  montoServicios?: number | null;
+
+  // Lo pagado a trabajadores por la mano de obra de este pedido (lo registra el personal).
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true, transformer: decimal })
+  costoServicios?: number | null;
+
+  // Si el descuento por divisas se aplicó también a los servicios (null = sin descuento).
+  @Column({ type: 'boolean', nullable: true })
+  descuentoIncluyeServicios?: boolean | null;
 
   @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
   descuentoMonto?: number | null;
@@ -167,4 +201,74 @@ export class ItemSolicitudCarrito {
   // Precio pactado por unidad (editable). null = a confirmar.
   @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
   precioUnitario?: number | null;
+
+  // Lo que costaría la unidad si se paga en divisas (copia del precio interno al
+  // armar el pedido). null = igual a precioUnitario.
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
+  precioDivisasUnitario?: number | null;
+}
+
+@Entity('servicios_solicitud')
+export class ServicioSolicitud {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @ManyToOne(() => SolicitudCarrito, (solicitud) => solicitud.servicios, {
+    onDelete: 'CASCADE',
+  })
+  solicitud: SolicitudCarrito;
+
+  // Servicio de la lista guardada (si vino de ahí); la línea guarda su propia copia.
+  @Column({ type: 'uuid', nullable: true })
+  servicioId?: string | null;
+
+  @Column({ type: 'varchar', length: 300 })
+  descripcion: string;
+
+  @Column({ type: 'varchar', length: 30, default: 'unidad' })
+  unidad: string;
+
+  @Column({ type: 'decimal', precision: 12, scale: 2, transformer: decimal })
+  cantidad: number;
+
+  @Column({ type: 'decimal', precision: 12, scale: 2, transformer: decimal })
+  precioUnitario: number;
+
+  @Column({ type: 'int', default: 0 })
+  orden: number;
+}
+
+@Entity('pagos_solicitud')
+export class PagoSolicitud {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @ManyToOne(() => SolicitudCarrito, (solicitud) => solicitud.pagos, { onDelete: 'CASCADE' })
+  solicitud: SolicitudCarrito;
+
+  @Column({ type: 'varchar', length: 30 })
+  metodo: MetodoPago;
+
+  // Dinero recibido, en USD.
+  @Column({ type: 'decimal', precision: 12, scale: 2, transformer: decimal })
+  monto: number;
+
+  // Cuánto de la deuda (en dólares BCV) cubre este pago.
+  @Column({ type: 'decimal', precision: 12, scale: 2, transformer: decimal })
+  abona: number;
+
+  @Column({ type: 'decimal', precision: 14, scale: 4, nullable: true, transformer: decimal })
+  tasaBcv?: number | null;
+
+  @Column({ type: 'decimal', precision: 16, scale: 2, nullable: true, transformer: decimal })
+  montoBs?: number | null;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  referencia?: string | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  usuarioId?: string | null;
+
+  @CreateDateColumn({ type: 'timestamptz' })
+  createdAt: Date;
 }

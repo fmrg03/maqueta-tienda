@@ -57,6 +57,40 @@ export function totalItems(items: ItemCalculo[]): { total: number; parcial: bool
   return { total: redondear(total, 2), parcial };
 }
 
+export interface ServicioCalculo {
+  cantidad: number | string;
+  precioUnitario: number | string;
+}
+
+/** Total de los servicios (mano de obra) de un pedido. */
+export function totalServicios(servicios: ServicioCalculo[] | null | undefined): number {
+  let total = 0;
+  for (const s of servicios ?? []) total += (aNumero(s.cantidad) ?? 0) * (aNumero(s.precioUnitario) ?? 0);
+  return redondear(total, 2);
+}
+
+/**
+ * Reparte lo cobrado entre productos y servicios en proporción a sus totales
+ * de lista, para que el reporte de productos (que sale de los movimientos de
+ * inventario) y el de servicios sumen exactamente el dinero cobrado.
+ */
+export function repartirCobro(
+  montoCobrado: number,
+  totalProductos: number,
+  totalServ: number,
+  /** Si el descuento no tocó los servicios, estos conservan exactamente su parte. */
+  serviciosFijos?: number,
+): { productos: number; servicios: number } {
+  if (serviciosFijos !== undefined && totalServ > 0) {
+    const servicios = redondear(Math.min(serviciosFijos, montoCobrado), 2);
+    return { productos: redondear(montoCobrado - servicios, 2), servicios };
+  }
+  if (totalServ <= 0) return { productos: redondear(montoCobrado, 2), servicios: 0 };
+  if (totalProductos <= 0) return { productos: 0, servicios: redondear(montoCobrado, 2) };
+  const servicios = redondear((montoCobrado * totalServ) / (totalProductos + totalServ), 2);
+  return { productos: redondear(montoCobrado - servicios, 2), servicios };
+}
+
 /**
  * Convierte los ítems en salidas de inventario por variante.
  * - Variante: sale directo. Combo: se expande a sus variantes componentes.
@@ -164,37 +198,91 @@ export function calcularFaltantes(
   return faltantes;
 }
 
-export interface CobroCalculado {
-  monto: number;
-  descuentoPct: number | null;
-  descuentoMonto: number | null;
-  montoBs: number;
+const METODOS_DIVISAS_TXT = ['efectivo_divisas', 'zelle', 'binance'];
+const METODOS_BS_TXT = ['efectivo', 'pago_movil', 'transferencia'];
+export const esMetodoDivisas = (m: string) => METODOS_DIVISAS_TXT.includes(m);
+export const esMetodoBolivares = (m: string) => METODOS_BS_TXT.includes(m);
+
+export interface TotalesPedido {
+  /** Total acordado en dólares BCV (precio de lista, o el total fijado). */
+  bcv: number;
+  /** Lo que costaría si TODO se paga en divisas (los servicios valen igual). */
+  divisas: number;
+  /** divisas / bcv (≤ 1): cuánta deuda cubre cada dólar pagado en divisas. */
+  factor: number;
+  productosBcv: number;
+  serviciosBcv: number;
+  parcial: boolean;
 }
 
 /**
- * Cuánto se cobra y cómo queda registrado.
- * - `montoManual` manda sobre todo (el asesor lo fijó a mano; no hay % registrado).
- * - Pagando en divisas con el descuento activo: total − porcentaje.
- * - El monto en bolívares usa la tasa BCV del momento.
+ * Total del pedido a precio BCV y a precio de divisas. Si el asesor fijó un
+ * total final, ese es el BCV y el de divisas se le aplica la misma proporción.
  */
-export function calcularCobro(p: {
-  base: number;
-  divisas: boolean;
-  aplicarDescuento: boolean;
-  porcentaje: number;
-  montoManual?: number | null;
-  tasa: number;
-}): CobroCalculado {
-  let monto = redondear(p.base, 2);
-  let descuentoPct: number | null = null;
-  let descuentoMonto: number | null = null;
-
-  if (p.montoManual !== undefined && p.montoManual !== null) {
-    monto = redondear(p.montoManual, 2);
-  } else if (p.divisas && p.aplicarDescuento && p.porcentaje > 0) {
-    descuentoPct = p.porcentaje;
-    descuentoMonto = redondear((p.base * p.porcentaje) / 100, 2);
-    monto = redondear(p.base - descuentoMonto, 2);
+export function totalesPedido(
+  items: Array<ItemCalculo & { precioDivisasUnitario?: number | string | null }>,
+  servicios: ServicioCalculo[] | null | undefined,
+  totalFinal?: number | string | null,
+): TotalesPedido {
+  const { total: productos, parcial } = totalItems(items);
+  const serv = totalServicios(servicios);
+  let productosDiv = 0;
+  for (const i of items) {
+    const normal = aNumero(i.precioUnitario);
+    if (normal === null) continue;
+    productosDiv += (aNumero(i.precioDivisasUnitario) ?? normal) * i.cantidad;
   }
-  return { monto, descuentoPct, descuentoMonto, montoBs: redondear(monto * p.tasa, 2) };
+  const lista = redondear(productos + serv, 2);
+  const listaDiv = redondear(productosDiv + serv, 2);
+  const fijo = aNumero(totalFinal);
+  const bcv = fijo ?? lista;
+  const factor = lista > 0 ? Math.min(1, listaDiv / lista) : 1;
+  const escala = lista > 0 ? bcv / lista : 1;
+  return {
+    bcv: redondear(bcv, 2),
+    divisas: redondear(listaDiv * escala, 2),
+    factor,
+    productosBcv: redondear(productos * escala, 2),
+    serviciosBcv: redondear(serv * escala, 2),
+    parcial,
+  };
+}
+
+/**
+ * Cuánta deuda cubre un pago por defecto: en divisas, el monto dividido por el
+ * factor (pagar $85 en divisas salda $100 si todo tiene precio de divisas a 85%);
+ * en los demás métodos, el monto tal cual.
+ */
+export function abonoPorDefecto(metodo: string, monto: number, factor: number): number {
+  if (esMetodoDivisas(metodo) && factor > 0 && factor < 1) return redondear(monto / factor, 2);
+  return redondear(monto, 2);
+}
+
+export interface ResumenCobro extends TotalesPedido {
+  /** Dinero recibido (USD). */
+  recibido: number;
+  /** Deuda cubierta (USD BCV). */
+  abonado: number;
+  /** Lo que falta cubrir (USD BCV); nunca negativo. */
+  saldo: number;
+  /** Lo que falta si el resto se paga en divisas. */
+  saldoDivisas: number;
+  pagadoCompleto: boolean;
+}
+
+export const TOLERANCIA_SALDO = 0.01;
+
+export function resumenCobro(totales: TotalesPedido, pagos: Array<{ monto: number | string; abona: number | string }>): ResumenCobro {
+  const recibido = redondear(pagos.reduce((s, p) => s + Number(p.monto), 0), 2);
+  const abonado = redondear(pagos.reduce((s, p) => s + Number(p.abona), 0), 2);
+  const saldoBruto = redondear(totales.bcv - abonado, 2);
+  const saldo = Math.max(0, saldoBruto);
+  return {
+    ...totales,
+    recibido,
+    abonado,
+    saldo,
+    saldoDivisas: redondear(saldo * totales.factor, 2),
+    pagadoCompleto: saldoBruto <= TOLERANCIA_SALDO && totales.bcv > 0,
+  };
 }

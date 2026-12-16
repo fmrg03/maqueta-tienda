@@ -14,8 +14,10 @@ import { CarritoModule } from './modules/carrito/carrito.module';
 import { TasasModule } from './modules/tasas/tasas.module';
 import { ConfiguracionModule } from './modules/configuracion/configuracion.module';
 import { AsesoriasModule } from './modules/asesorias/asesorias.module';
+import { PresupuestosModule } from './modules/presupuestos/presupuestos.module';
 import { RlsInterceptor } from './common/rls/rls.interceptor';
 import { HealthModule } from './health/health.module';
+import { RolesModule } from './modules/roles/roles.module';
 import { RedisModule } from './common/redis/redis.module';
 
 @Module({
@@ -47,6 +49,7 @@ import { RedisModule } from './common/redis/redis.module';
       ),
     }),
     RedisModule,
+    RolesModule,
     UsuariosModule,
     AuthModule,
     ProveedoresModule,
@@ -56,6 +59,7 @@ import { RedisModule } from './common/redis/redis.module';
     TasasModule,
     ConfiguracionModule,
     AsesoriasModule,
+    PresupuestosModule,
     HealthModule,
   ],
   providers: [

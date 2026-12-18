@@ -30,3 +30,5 @@ coverage/
 
 # Imágenes subidas (desarrollo)
 backend/uploads/
+
+dump.rdb

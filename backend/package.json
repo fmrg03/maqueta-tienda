@@ -3,6 +3,7 @@
   "version": "0.0.1",
   "scripts": {
     "test": "jest",
+    "test:rls": "jest src/common/rls/rls-politicas.integration",
     "build": "nest build",
     "start": "node dist/main",
     "start:dev": "nest start --watch",

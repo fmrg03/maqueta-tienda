@@ -12,7 +12,11 @@
     "migration:run": "ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:run -d src/data-source.ts",
     "migration:revert": "ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:revert -d src/data-source.ts",
     "seed:admin": "ts-node -r tsconfig-paths/register src/scripts/seed-admin.ts",
-    "seed:data": "ts-node -r tsconfig-paths/register src/scripts/seed-data.ts"
+    "seed:data": "ts-node -r tsconfig-paths/register src/scripts/seed-data.ts",
+    "migration:run:prod": "node ./node_modules/typeorm/cli.js migration:run -d dist/data-source.js",
+    "seed:admin:prod": "node dist/scripts/seed-admin.js",
+    "db:set-app-password": "ts-node -r tsconfig-paths/register src/scripts/set-app-password.ts",
+    "db:set-app-password:prod": "node dist/scripts/set-app-password.js"
   },
   "dependencies": {
     "@nest-lab/throttler-storage-redis": "^1.0.0",
@@ -66,6 +70,9 @@
     "typescript": "^5.5.4"
   },
   "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=20.9"
+  },
   "pnpm": {
     "onlyBuiltDependencies": [
       "bcrypt"

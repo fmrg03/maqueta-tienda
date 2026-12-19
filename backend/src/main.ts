@@ -6,10 +6,17 @@ import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
+import { DataSource } from 'typeorm';
+import { resolverTrustProxy } from './common/config/proxy';
+import { verificarConexionSegura } from './common/rls/verificar-conexion';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  // Detrás de un proxy (Railway, Cloudflare) req.ip sería la IP del proxy y el rate
+  // limit lo compartirían todos los usuarios. Ver common/config/proxy.ts (TRUST_PROXY).
+  app.set('trust proxy', resolverTrustProxy(process.env.TRUST_PROXY, process.env.NODE_ENV));
 
   // Headers de seguridad HTTP (X-Content-Type-Options, X-Frame-Options,
   // Strict-Transport-Security, Content-Security-Policy, y esconde
@@ -77,7 +84,14 @@ async function bootstrap() {
     SwaggerModule.setup('api/docs', app, document);
   }
 
+  // En producción no arranca si la conexión se salta la RLS (superusuario/BYPASSRLS)
+  // o usa la contraseña por defecto de app_backend. Ver common/rls/verificar-conexion.ts.
+  await verificarConexionSegura(app.get(DataSource), process.env.NODE_ENV, process.env.DATABASE_URL);
+
   const port = process.env.PORT ?? 3000;
   await app.listen(port);
 }
-bootstrap();
+bootstrap().catch((error) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+});

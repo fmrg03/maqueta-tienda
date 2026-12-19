@@ -25,6 +25,9 @@
     "typescript": "^5"
   },
   "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=20.9"
+  },
   "pnpm": {
     "onlyBuiltDependencies": [
       "unrs-resolver"

@@ -32,3 +32,7 @@ coverage/
 backend/uploads/
 
 dump.rdb
+
+**/package-lock.json
+backend/reset.js
+dump.rdb

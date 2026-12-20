@@ -37,3 +37,59 @@ jobs:
 
       - name: Correr tests unitarios
         run: pnpm test
+
+      - name: Compilar (lo mismo que se despliega)
+        run: pnpm build
+
+  # Las políticas RLS solo se pueden probar contra un Postgres real y conectado como
+  # app_backend (un superusuario se salta la RLS). Cada Pull Request corre las
+  # migraciones sobre una base vacía y comprueba qué puede hacer cada rol.
+  rls:
+    name: Políticas RLS (Postgres real)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: tienda_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tienda_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # El dueño (superusuario) corre las migraciones; la RLS se prueba como app_backend.
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/tienda_ci
+      APP_DB_PASSWORD: ci-password-solo-para-pruebas-123456
+      RLS_TEST_DATABASE_URL: postgres://app_backend:ci-password-solo-para-pruebas-123456@localhost:5432/tienda_ci
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: backend/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+          cache-dependency-path: backend/pnpm-lock.yaml
+
+      - name: Instalar dependencias
+        run: pnpm install --frozen-lockfile
+
+      - name: Migraciones sobre una base vacía
+        run: pnpm migration:run
+
+      - name: Fijar la contraseña de app_backend
+        run: pnpm db:set-app-password
+
+      - name: Pruebas de RLS
+        run: pnpm test:rls
